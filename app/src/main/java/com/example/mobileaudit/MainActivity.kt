@@ -1,9 +1,7 @@
 package com.example.mobileaudit
 
 import android.Manifest
-import android.app.Activity
 import android.app.Dialog
-import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -11,18 +9,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.Editable
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
+import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.LayoutInflater
@@ -40,21 +33,26 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.ImageLoader
+import coil.decode.VideoFrameDecoder
+import coil.load
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
+import com.google.android.material.datepicker.MaterialDatePicker
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -161,27 +159,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun promptDeviceLock() {
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return
-        if (km.isKeyguardSecure) {
-            val intent = km.createConfirmDeviceCredentialIntent(strings().appTitle, strings().unlockPrompt)
-            if (intent != null) {
-                startActivityForResult(intent, REQ_LOCK)
-            }
-        }
-    }
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val bm = BiometricManager.from(this)
+        if (bm.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) return
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_LOCK) {
-            if (resultCode == Activity.RESULT_OK) {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                super.onAuthenticationSucceeded(result)
                 lockVerified = true
-            } else {
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                super.onAuthenticationError(errorCode, errString)
                 finish()
             }
-        }
+        })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(strings().appTitle)
+            .setSubtitle(strings().unlockPrompt)
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
     }
 
     private fun showActivationDialog() {
@@ -562,7 +564,7 @@ class MainActivity : AppCompatActivity() {
         refreshCountsAsync()
         when (act) {
             PendingAction.SCAN_ALL -> Unit
-            PendingAction.GENERATE_PDF -> generatePdfReport()
+            PendingAction.GENERATE_PDF -> showPdfOptionsDialog()
             PendingAction.OPEN_DETAIL_CONTACTS -> showDetailDialog(RecordType.CONTACTS)
             PendingAction.OPEN_DETAIL_CALLS -> showDetailDialog(RecordType.CALL_LOGS)
             PendingAction.OPEN_DETAIL_CDR -> showDetailDialog(RecordType.CALL_ANALYSIS)
@@ -635,6 +637,7 @@ class MainActivity : AppCompatActivity() {
         val chipToday = view.findViewById<Chip>(R.id.chipToday)
         val chip7d = view.findViewById<Chip>(R.id.chip7d)
         val chip30d = view.findViewById<Chip>(R.id.chip30d)
+        val chipCustom = view.findViewById<Chip>(R.id.chipCustom)
         val offlineMapView = view.findViewById<OfflineMapView>(R.id.offlineMapView)
         val cdrDiagramView = view.findViewById<CdrDiagramView>(R.id.cdrDiagramView)
         val btnAction = view.findViewById<MaterialButton>(R.id.btnDetailAction)
@@ -653,6 +656,7 @@ class MainActivity : AppCompatActivity() {
         chipToday.text = s.dateFilterLabels[1]
         chip7d.text = s.dateFilterLabels[2]
         chip30d.text = s.dateFilterLabels[3]
+        chipCustom.text = s.customDate
 
         val supportsDateFilter = type in setOf(
             RecordType.CALL_LOGS, RecordType.CALL_ANALYSIS, RecordType.SMS,
@@ -660,10 +664,23 @@ class MainActivity : AppCompatActivity() {
         )
         dateFilterRow.visibility = if (supportsDateFilter) View.VISIBLE else View.GONE
 
+        val isMediaGrid = type in setOf(RecordType.IMAGES, RecordType.VIDEOS, RecordType.SCREENSHOTS)
+        val coilLoader = ImageLoader.Builder(this)
+            .components { add(VideoFrameDecoder.Factory()) }
+            .build()
+
         val allRows = mutableListOf<DetailRow>()
-        val adapter = DetailAdapter(emptyList())
-        rv.layoutManager = LinearLayoutManager(this)
-        rv.adapter = adapter
+        val listAdapter = DetailAdapter(emptyList())
+        val mediaAdapter = MediaGridAdapter(emptyList(), coilLoader) { row ->
+            showFullscreenMedia(row, coilLoader)
+        }
+        if (isMediaGrid) {
+            rv.layoutManager = GridLayoutManager(this, 3)
+            rv.adapter = mediaAdapter
+        } else {
+            rv.layoutManager = LinearLayoutManager(this)
+            rv.adapter = listAdapter
+        }
 
         fun applyFilter(q: String) {
             val query = q.trim().lowercase(Locale.ROOT)
@@ -675,15 +692,15 @@ class MainActivity : AppCompatActivity() {
                         it.subtitle.lowercase(Locale.ROOT).contains(query)
                 }
             }
-            adapter.submit(filtered)
+            if (isMediaGrid) mediaAdapter.submit(filtered) else listAdapter.submit(filtered)
         }
 
-        fun loadForFilter(df: DateFilter) {
+        fun loadForFilter(df: DateRangeSpec) {
             progress.visibility = View.VISIBLE
             Thread {
-                val loaded = loader.load(type, s, maxRows = 500, dateFilter = df)
+                val loaded = loader.load(type, s, maxRows = 500, dateRange = df)
                 val cdrBuckets = if (type == RecordType.CALL_ANALYSIS) {
-                    loader.loadCdrBuckets(s, maxRows = 8, minMs = df.minTimestampMs())
+                    loader.loadCdrBuckets(s, maxRows = 8, dateRange = df)
                 } else emptyList()
                 val locHist = if (type == RecordType.LOCATION_MAP) {
                     loader.getLocationHistory()
@@ -725,13 +742,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         chipGroupDate.setOnCheckedStateChangeListener { _, checkedIds ->
-            val df = when (checkedIds.firstOrNull()) {
-                R.id.chipToday -> DateFilter.TODAY
-                R.id.chip7d -> DateFilter.DAYS_7
-                R.id.chip30d -> DateFilter.DAYS_30
-                else -> DateFilter.ALL
+            when (checkedIds.firstOrNull()) {
+                R.id.chipToday -> loadForFilter(DateRangeSpec.today())
+                R.id.chip7d -> loadForFilter(DateRangeSpec.days(7))
+                R.id.chip30d -> loadForFilter(DateRangeSpec.days(30))
+                R.id.chipCustom -> {
+                    val picker = MaterialDatePicker.Builder.dateRangePicker()
+                        .setTitleText(s.customDate)
+                        .build()
+                    picker.addOnPositiveButtonClickListener { pair ->
+                        val start = pair.first ?: 0L
+                        val end = (pair.second ?: System.currentTimeMillis()) + 86399999L
+                        loadForFilter(DateRangeSpec(start, end, s.customDate))
+                    }
+                    picker.show(supportFragmentManager, "date_range")
+                }
+                else -> loadForFilter(DateRangeSpec.ALL)
             }
-            loadForFilter(df)
         }
 
         etSearch.addTextChangedListener(object : TextWatcher {
@@ -786,8 +813,86 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        loadForFilter(DateFilter.ALL)
+        loadForFilter(DateRangeSpec.ALL)
         dialog.show()
+    }
+
+    private fun showFullscreenMedia(row: DetailRow, coilLoader: ImageLoader) {
+        val uriStr = row.mediaUri ?: return
+        if (row.isVideo) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(Uri.parse(uriStr), "video/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+                Toast.makeText(this, row.title, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val dlg = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val iv = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(0xFF000000.toInt())
+            load(Uri.parse(uriStr), coilLoader)
+            setOnClickListener { dlg.dismiss() }
+        }
+        dlg.setContentView(iv)
+        dlg.show()
+    }
+
+    private fun showPdfOptionsDialog() {
+        val s = strings()
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        var chosenRange = DateRangeSpec.ALL
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+            layoutDirection = if (s.isUrdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        }
+        val tvRange = TextView(this).apply {
+            text = "${s.dateFilterLabels[0]} (All)"
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.primary))
+        }
+        val btnPickRange = MaterialButton(this).apply {
+            text = s.customDate
+            setOnClickListener {
+                val picker = MaterialDatePicker.Builder.dateRangePicker()
+                    .setTitleText(s.customDate)
+                    .build()
+                picker.addOnPositiveButtonClickListener { pair ->
+                    val start = pair.first ?: 0L
+                    val end = (pair.second ?: System.currentTimeMillis()) + 86399999L
+                    val sdf = SimpleDateFormat("dd/MM/yy", Locale.getDefault())
+                    val label = "${sdf.format(Date(start))} - ${sdf.format(Date(end))}"
+                    chosenRange = DateRangeSpec(start, end, label)
+                    tvRange.text = label
+                }
+                picker.show(supportFragmentManager, "pdf_date_range")
+            }
+        }
+        val etPass = EditText(this).apply {
+            hint = s.pdfPassHint
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        container.addView(tvRange)
+        container.addView(btnPickRange)
+        container.addView(etPass)
+
+        AlertDialog.Builder(this)
+            .setTitle(s.pdfPassTitle)
+            .setView(container)
+            .setPositiveButton(s.pdfSaveBtn) { _, _ ->
+                val pwd = etPass.text?.toString()?.trim()
+                generatePdfReport(chosenRange, pwd)
+            }
+            .setNegativeButton(s.close, null)
+            .show()
     }
 
     private fun saveCsv(csvContent: String, fileName: String): Boolean {
@@ -819,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         if (msg != null) tvStatus.text = msg
     }
 
-    private fun generatePdfReport() {
+    private fun generatePdfReport(dateRange: DateRangeSpec = DateRangeSpec.ALL, password: String? = null) {
         val s = strings()
         val chosen = RecordType.values().filter { selectedTypes.contains(it) }
         setBusy(true, s.generatingPdf)
@@ -828,30 +933,13 @@ class MainActivity : AppCompatActivity() {
         tvStatus.setTextColor(ContextCompat.getColor(this, R.color.primary))
 
         Thread {
-            val lines = mutableListOf(
-                "=== MOBILE AUDIT REPORT (v6.0) ===",
-                "${s.agencyName} | ${AppStrings.EN.agencyPhone}",
-                "Hardware ID: ${LicenseManager.getHardwareId(this)} (${LicenseManager.getTier(this)})",
-                "Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})",
-                "Generated: ${SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.getDefault()).format(Date())}",
-                "--------------------------------------------------"
-            )
-            chosen.forEachIndexed { idx, type ->
-                lines.add("")
-                lines.add("[${idx + 1}] ${s.pdfSectionTitleFor(type)}:")
-                val rows = loader.load(type, s, maxRows = 300)
-                rows.forEach { lines.add(it.pdfLine) }
+            val sections = chosen.map { type ->
+                val rows = loader.load(type, s, maxRows = 400, dateRange = dateRange)
+                PdfReportBuilder.SectionData(type, s.pdfSectionTitleFor(type), rows)
             }
 
-            val sha256 = MessageDigest.getInstance("SHA-256")
-                .digest(lines.joinToString("\n").toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-                .take(16)
-            lines.add("")
-            lines.add("Evidence SHA-256 (16): $sha256")
-
             val fileName = "Mobile_Audit_${System.currentTimeMillis()}.pdf"
-            val savedUri = savePdf(lines, fileName, sha256)
+            val savedUri = PdfReportBuilder.buildAndSave(this, s, sections, dateRange, password, fileName)
 
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -872,100 +960,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }.start()
-    }
-
-    private fun savePdf(lines: List<String>, fileName: String, hashTag: String): Uri? {
-        val pdfDocument = PdfDocument()
-        val bodyPaint = TextPaint().apply {
-            textSize = 9.5f
-            isAntiAlias = true
-            color = 0xFF0F172A.toInt()
-        }
-        val headingPaint = TextPaint().apply {
-            textSize = 10.5f
-            isAntiAlias = true
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            color = 0xFF312E81.toInt()
-        }
-        val footerPaint = Paint().apply {
-            textSize = 7.5f
-            isAntiAlias = true
-            color = 0xFF64748B.toInt()
-        }
-
-        val contentWidth = 523
-        var pageNumber = 1
-        var y = 40f
-        var page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNumber).create())
-
-        fun finishCurrentPage() {
-            page.canvas.drawText(
-                "Mobile Audit v6.0 • Zeeshan Software Solution • SHA:$hashTag • Page $pageNumber",
-                36f, 822f, footerPaint
-            )
-            pdfDocument.finishPage(page)
-        }
-
-        for (line in lines) {
-            if (line.isEmpty()) {
-                y += 8f
-                continue
-            }
-            val isHeading = line.startsWith("===") || line.startsWith("[") || line.startsWith("---")
-            val paint = if (isHeading) headingPaint else bodyPaint
-            val layout = StaticLayout.Builder.obtain(line, 0, line.length, paint, contentWidth)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(2f, 1f)
-                .setIncludePad(false)
-                .build()
-
-            if (y + layout.height > 792f) {
-                finishCurrentPage()
-                pageNumber++
-                page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNumber).create())
-                y = 40f
-            }
-            page.canvas.save()
-            page.canvas.translate(36f, y)
-            layout.draw(page.canvas)
-            page.canvas.restore()
-            y += layout.height + 4f
-        }
-        finishCurrentPage()
-
-        var insertedUri: Uri? = null
-        return try {
-            val resultUri: Uri?
-            val out: OutputStream?
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                resultUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                insertedUri = resultUri
-                out = resultUri?.let { contentResolver.openOutputStream(it) }
-            } else {
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (!dir.exists()) dir.mkdirs()
-                val file = File(dir, fileName)
-                out = FileOutputStream(file)
-                resultUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            }
-            if (out == null || resultUri == null) {
-                insertedUri?.let { contentResolver.delete(it, null, null) }
-                null
-            } else {
-                out.use { pdfDocument.writeTo(it) }
-                resultUri
-            }
-        } catch (_: Exception) {
-            insertedUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
-            null
-        } finally {
-            pdfDocument.close()
-        }
     }
 
     override fun onDestroy() {
@@ -996,6 +990,48 @@ class MainActivity : AppCompatActivity() {
             holder.title.text = item.title
             holder.subtitle.text = item.subtitle
             holder.subtitle.visibility = if (item.subtitle.isBlank()) View.GONE else View.VISIBLE
+        }
+
+        override fun getItemCount(): Int = items.size
+    }
+
+    private class MediaGridAdapter(
+        private var items: List<DetailRow>,
+        private val imageLoader: ImageLoader,
+        private val onClick: (DetailRow) -> Unit
+    ) : RecyclerView.Adapter<MediaGridAdapter.VH>() {
+
+        class VH(v: View) : RecyclerView.ViewHolder(v) {
+            val thumb: ImageView = v.findViewById(R.id.mediaThumb)
+            val badge: TextView = v.findViewById(R.id.mediaBadge)
+            val title: TextView = v.findViewById(R.id.mediaTitle)
+            val sub: TextView = v.findViewById(R.id.mediaSub)
+        }
+
+        fun submit(newItems: List<DetailRow>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_media_grid, parent, false)
+            return VH(v)
+        }
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val item = items[position]
+            holder.title.text = item.title
+            holder.sub.text = item.subtitle
+            holder.badge.visibility = if (item.isVideo) View.VISIBLE else View.GONE
+            val uri = item.mediaUri
+            if (uri != null) {
+                holder.thumb.load(Uri.parse(uri), imageLoader) {
+                    crossfade(true)
+                }
+            } else {
+                holder.thumb.setImageResource(R.drawable.ic_image)
+            }
+            holder.itemView.setOnClickListener { onClick(item) }
         }
 
         override fun getItemCount(): Int = items.size

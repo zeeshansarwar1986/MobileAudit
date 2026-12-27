@@ -49,18 +49,17 @@ class AuditDataLoader(
         type: RecordType,
         s: UiStrings,
         maxRows: Int = 500,
-        dateFilter: DateFilter = DateFilter.ALL
+        dateRange: DateRangeSpec = DateRangeSpec.ALL
     ): List<DetailRow> {
-        val minMs = dateFilter.minTimestampMs()
         return when (type) {
             RecordType.CONTACTS -> loadContacts(s, maxRows)
-            RecordType.CALL_LOGS -> loadCallLogs(s, maxRows, minMs)
-            RecordType.CALL_ANALYSIS -> loadCallAnalysis(s, maxRows, minMs)
-            RecordType.SMS -> loadSms(s, maxRows, minMs)
+            RecordType.CALL_LOGS -> loadCallLogs(s, maxRows, dateRange)
+            RecordType.CALL_ANALYSIS -> loadCallAnalysis(s, maxRows, dateRange)
+            RecordType.SMS -> loadSms(s, maxRows, dateRange)
             RecordType.APPS -> loadApps(s)
-            RecordType.IMAGES -> loadImages(s, onlyScreenshots = false, maxRows = maxRows, minMs = minMs)
-            RecordType.VIDEOS -> loadVideos(s, maxRows, minMs)
-            RecordType.SCREENSHOTS -> loadImages(s, onlyScreenshots = true, maxRows = maxRows, minMs = minMs)
+            RecordType.IMAGES -> loadImages(s, onlyScreenshots = false, maxRows = maxRows, dateRange = dateRange)
+            RecordType.VIDEOS -> loadVideos(s, maxRows, dateRange)
+            RecordType.SCREENSHOTS -> loadImages(s, onlyScreenshots = true, maxRows = maxRows, dateRange = dateRange)
             RecordType.ACCOUNTS -> loadAccounts(s)
             RecordType.SIM -> loadSimInfo(s)
             RecordType.CELL_ID -> loadCellId(s)
@@ -69,6 +68,35 @@ class AuditDataLoader(
             RecordType.RED_ALERT -> loadRedAlertFallbackInfo(s)
             RecordType.DEVICE -> loadDeviceInfo(s)
         }
+    }
+
+    private fun normalizePhoneKey(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length > 10) digits.takeLast(10) else digits
+    }
+
+    private fun buildContactLookupMap(): Map<String, String> {
+        val map = HashMap<String, String>()
+        try {
+            cr.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null, null, null
+            )?.use {
+                while (it.moveToNext()) {
+                    val name = it.getString(0)?.trim() ?: continue
+                    val num = it.getString(1) ?: continue
+                    val key = normalizePhoneKey(num)
+                    if (key.length >= 6 && name.isNotEmpty() && !map.containsKey(key)) {
+                        map[key] = name
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return map
     }
 
     fun getQuickCountLabel(type: RecordType, s: UiStrings): String {
@@ -194,9 +222,10 @@ class AuditDataLoader(
         return if (list.isEmpty()) listOf(DetailRow(s.noRecords, "", s.noRecords)) else list
     }
 
-    private fun loadCallLogs(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
+    private fun loadCallLogs(s: UiStrings, maxRows: Int, dateRange: DateRangeSpec = DateRangeSpec.ALL): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
+        val contactMap = buildContactLookupMap()
         try {
             cr.query(
                 CallLog.Calls.CONTENT_URI,
@@ -207,8 +236,10 @@ class AuditDataLoader(
                 var c = 0
                 while (it.moveToNext() && c < maxRows) {
                     val timeMs = it.getLong(2)
-                    if (minMs > 0 && timeMs < minMs) continue
+                    if (!dateRange.matches(timeMs)) continue
                     val number = it.getString(0) ?: s.unknown
+                    val savedName = contactMap[normalizePhoneKey(number)]
+                    val displayWho = if (savedName != null) "$savedName ($number)" else number
                     val typeLabel = when (it.getInt(1)) {
                         CallLog.Calls.INCOMING_TYPE -> s.incoming
                         CallLog.Calls.OUTGOING_TYPE -> s.outgoing
@@ -225,9 +256,9 @@ class AuditDataLoader(
                     val dur = it.getString(3) ?: "0"
                     list.add(
                         DetailRow(
-                            title = "$number  [$typeLabel]",
+                            title = "$displayWho  [$typeLabel]",
                             subtitle = "$date  •  ${dur}s",
-                            pdfLine = "• [$typeEn] $number | $date | ${dur}s"
+                            pdfLine = "• [$typeEn] $displayWho | $date | ${dur}s"
                         )
                     )
                     c++
@@ -241,8 +272,9 @@ class AuditDataLoader(
         return if (list.isEmpty()) listOf(DetailRow(s.noRecords, "", s.noRecords)) else list
     }
 
-    fun loadCdrBuckets(s: UiStrings, maxRows: Int = 500, minMs: Long = 0L): List<CdrBucket> {
+    fun loadCdrBuckets(s: UiStrings, maxRows: Int = 500, dateRange: DateRangeSpec = DateRangeSpec.ALL): List<CdrBucket> {
         val map = LinkedHashMap<String, CdrBucket>()
+        val contactMap = buildContactLookupMap()
         try {
             cr.query(
                 CallLog.Calls.CONTENT_URI,
@@ -252,10 +284,12 @@ class AuditDataLoader(
             )?.use {
                 while (it.moveToNext()) {
                     val dt = it.getLong(2)
-                    if (minMs > 0 && dt < minMs) continue
+                    if (!dateRange.matches(dt)) continue
                     val raw = (it.getString(0) ?: s.unknown).trim()
                     val key = if (raw.isEmpty()) s.unknown else raw.replace("\\s+".toRegex(), "")
-                    val b = map.getOrPut(key) { CdrBucket(raw.ifEmpty { s.unknown }) }
+                    val b = map.getOrPut(key) {
+                        CdrBucket(raw.ifEmpty { s.unknown }, contactName = contactMap[normalizePhoneKey(raw)])
+                    }
                     b.total++
                     when (it.getInt(1)) {
                         CallLog.Calls.INCOMING_TYPE -> b.incoming++
@@ -272,10 +306,10 @@ class AuditDataLoader(
         return map.values.sortedByDescending { it.total }.take(maxRows)
     }
 
-    private fun loadCallAnalysis(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
+    private fun loadCallAnalysis(s: UiStrings, maxRows: Int, dateRange: DateRangeSpec = DateRangeSpec.ALL): List<DetailRow> {
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         val sorted = try {
-            loadCdrBuckets(s, maxRows, minMs)
+            loadCdrBuckets(s, maxRows, dateRange)
         } catch (_: SecurityException) {
             return listOf(DetailRow(s.permDeniedText, "READ_CALL_LOG", s.permDeniedText))
         }
@@ -283,17 +317,19 @@ class AuditDataLoader(
         return sorted.mapIndexed { idx, b ->
             val last = if (b.lastDate > 0) sdf.format(Date(b.lastDate)) else "-"
             val durStr = formatDuration(b.durationSec)
+            val who = if (b.contactName != null) "${b.contactName} (${b.number})" else b.number
             DetailRow(
-                title = "#${idx + 1}  ${b.number}  (${b.total})",
+                title = "#${idx + 1}  $who  (${b.total})",
                 subtitle = "${s.incoming}: ${b.incoming} • ${s.outgoing}: ${b.outgoing} • ${s.missed}: ${b.missed} • $durStr • $last",
-                pdfLine = "• #${idx + 1} ${b.number} | Total:${b.total} (IN:${b.incoming}/OUT:${b.outgoing}/MISS:${b.missed}) | $durStr"
+                pdfLine = "• #${idx + 1} $who | Total:${b.total} (IN:${b.incoming}/OUT:${b.outgoing}/MISS:${b.missed}) | $durStr"
             )
         }
     }
 
-    private fun loadSms(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
+    private fun loadSms(s: UiStrings, maxRows: Int, dateRange: DateRangeSpec = DateRangeSpec.ALL): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
+        val contactMap = buildContactLookupMap()
         try {
             cr.query(
                 Telephony.Sms.CONTENT_URI,
@@ -304,15 +340,17 @@ class AuditDataLoader(
                 var c = 0
                 while (it.moveToNext() && c < maxRows) {
                     val timeMs = it.getLong(2)
-                    if (minMs > 0 && timeMs < minMs) continue
+                    if (!dateRange.matches(timeMs)) continue
                     val addr = it.getString(0) ?: s.unknown
+                    val savedName = contactMap[normalizePhoneKey(addr)]
+                    val displayWho = if (savedName != null) "$savedName ($addr)" else addr
                     val body = it.getString(1)?.replace("\n", " ") ?: ""
                     val date = sdf.format(Date(timeMs))
                     list.add(
                         DetailRow(
-                            title = "$addr  •  $date",
+                            title = "$displayWho  •  $date",
                             subtitle = body,
-                            pdfLine = "• $addr ($date): ${body.take(70)}"
+                            pdfLine = "• $displayWho ($date): ${body.take(70)}"
                         )
                     )
                     c++
@@ -368,7 +406,12 @@ class AuditDataLoader(
         }
     }
 
-    private fun loadImages(s: UiStrings, onlyScreenshots: Boolean, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
+    private fun loadImages(
+        s: UiStrings,
+        onlyScreenshots: Boolean,
+        maxRows: Int,
+        dateRange: DateRangeSpec = DateRangeSpec.ALL
+    ): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -380,6 +423,7 @@ class AuditDataLoader(
             cr.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 arrayOf(
+                    MediaStore.Images.Media._ID,
                     MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
                     MediaStore.Images.Media.SIZE,
@@ -390,19 +434,23 @@ class AuditDataLoader(
                 MediaStore.Images.Media.DATE_ADDED + " DESC"
             )?.use {
                 while (it.moveToNext() && list.size < maxRows) {
-                    val timeMs = it.getLong(3) * 1000L
-                    if (minMs > 0 && timeMs < minMs) continue
-                    val name = it.getString(0) ?: s.unknown
-                    val album = it.getString(1) ?: "-"
-                    val size = formatSize(it.getLong(2))
+                    val timeMs = it.getLong(4) * 1000L
+                    if (!dateRange.matches(timeMs)) continue
+                    val id = it.getLong(0)
+                    val name = it.getString(1) ?: s.unknown
+                    val album = it.getString(2) ?: "-"
+                    val size = formatSize(it.getLong(3))
                     val date = sdf.format(Date(timeMs))
-                    val path = it.getString(4) ?: ""
+                    val path = it.getString(5) ?: ""
                     if (onlyScreenshots && !isScreenshotRow(name, path)) continue
+                    val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString()).toString()
                     list.add(
                         DetailRow(
                             title = name,
                             subtitle = "$album • $size • $date",
-                            pdfLine = "• $name | $album | $size | $date"
+                            pdfLine = "• $name | $album | $size | $date",
+                            mediaUri = uri,
+                            isVideo = false
                         )
                     )
                 }
@@ -415,13 +463,18 @@ class AuditDataLoader(
         return if (list.isEmpty()) listOf(DetailRow(s.noRecords, "", s.noRecords)) else list
     }
 
-    private fun loadVideos(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
+    private fun loadVideos(
+        s: UiStrings,
+        maxRows: Int,
+        dateRange: DateRangeSpec = DateRangeSpec.ALL
+    ): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         try {
             cr.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 arrayOf(
+                    MediaStore.Video.Media._ID,
                     MediaStore.Video.Media.DISPLAY_NAME,
                     MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
                     MediaStore.Video.Media.SIZE,
@@ -432,18 +485,22 @@ class AuditDataLoader(
                 MediaStore.Video.Media.DATE_ADDED + " DESC"
             )?.use {
                 while (it.moveToNext() && list.size < maxRows) {
-                    val timeMs = it.getLong(4) * 1000L
-                    if (minMs > 0 && timeMs < minMs) continue
-                    val name = it.getString(0) ?: s.unknown
-                    val album = it.getString(1) ?: "-"
-                    val size = formatSize(it.getLong(2))
-                    val dur = formatDuration(it.getLong(3) / 1000L)
+                    val timeMs = it.getLong(5) * 1000L
+                    if (!dateRange.matches(timeMs)) continue
+                    val id = it.getLong(0)
+                    val name = it.getString(1) ?: s.unknown
+                    val album = it.getString(2) ?: "-"
+                    val size = formatSize(it.getLong(3))
+                    val dur = formatDuration(it.getLong(4) / 1000L)
                     val date = sdf.format(Date(timeMs))
+                    val uri = Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id.toString()).toString()
                     list.add(
                         DetailRow(
                             title = name,
                             subtitle = "$album • $size • $dur • $date",
-                            pdfLine = "• $name | $album | $size | $dur | $date"
+                            pdfLine = "• $name | $album | $size | $dur | $date",
+                            mediaUri = uri,
+                            isVideo = true
                         )
                     )
                 }

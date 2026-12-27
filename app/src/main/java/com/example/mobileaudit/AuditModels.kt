@@ -25,11 +25,14 @@ enum class RecordType(
 data class DetailRow(
     val title: String,
     val subtitle: String,
-    val pdfLine: String
+    val pdfLine: String,
+    val mediaUri: String? = null,
+    val isVideo: Boolean = false
 )
 
 data class CdrBucket(
     val number: String,
+    var contactName: String? = null,
     var total: Int = 0,
     var incoming: Int = 0,
     var outgoing: Int = 0,
@@ -48,22 +51,31 @@ data class LocationSnapshot(
     val address: String?
 )
 
-enum class DateFilter {
-    ALL, TODAY, DAYS_7, DAYS_30;
+data class DateRangeSpec(
+    val startMs: Long = 0L,
+    val endMs: Long = Long.MAX_VALUE,
+    val label: String = "All"
+) {
+    fun matches(timeMs: Long): Boolean {
+        if (startMs <= 0L && endMs == Long.MAX_VALUE) return true
+        return timeMs in startMs..endMs
+    }
 
-    fun minTimestampMs(): Long {
-        if (this == ALL) return 0L
-        val cal = java.util.Calendar.getInstance()
-        return when (this) {
-            TODAY -> {
-                cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
-                cal.set(java.util.Calendar.MINUTE, 0)
-                cal.set(java.util.Calendar.SECOND, 0)
-                cal.timeInMillis
-            }
-            DAYS_7 -> System.currentTimeMillis() - 7L * 24 * 3600 * 1000
-            DAYS_30 -> System.currentTimeMillis() - 30L * 24 * 3600 * 1000
-            ALL -> 0L
+    companion object {
+        val ALL = DateRangeSpec(0L, Long.MAX_VALUE, "All")
+
+        fun today(): DateRangeSpec {
+            val cal = java.util.Calendar.getInstance()
+            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            cal.set(java.util.Calendar.SECOND, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            return DateRangeSpec(cal.timeInMillis, Long.MAX_VALUE, "Today")
+        }
+
+        fun days(n: Int): DateRangeSpec {
+            val now = System.currentTimeMillis()
+            return DateRangeSpec(now - n.toLong() * 24 * 3600 * 1000, now, "${n}d")
         }
     }
 }

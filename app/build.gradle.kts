@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.mobileaudit"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "6.0"
+        versionCode = 7
+        versionName = "7.0"
 
         // Keep both 64-bit and 32-bit real Android phone architectures (drops unused x86/x86_64 emulator libs)
         ndk {
@@ -70,6 +70,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("io.coil-kt:coil:2.6.0")
+    implementation("io.coil-kt:coil-video:2.6.0")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("org.tensorflow:tensorflow-lite-task-vision:0.4.4")
     implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
 }

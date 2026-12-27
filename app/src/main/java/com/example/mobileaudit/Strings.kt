@@ -76,6 +76,11 @@ data class UiStrings(
     val actShareId: String,
     val actInvalid: String,
     val actSuccess: String,
+    val customDate: String,
+    val pdfPassTitle: String,
+    val pdfPassHint: String,
+    val pdfSaveBtn: String,
+    val pdfSectionFooterFmt: (String, Int) -> String,
     val titleFor: (RecordType) -> String,
     val pdfSectionTitleFor: (RecordType) -> String,
     val shortDescFor: (RecordType) -> String,
@@ -159,6 +164,11 @@ object AppStrings {
         actShareId = "Share ID",
         actInvalid = "Invalid Activation Key for this device",
         actSuccess = "App activated successfully!",
+        customDate = "Custom",
+        pdfPassTitle = "PDF Security & Date Range",
+        pdfPassHint = "Optional AES-256 Password (leave blank for none)",
+        pdfSaveBtn = "Generate PDF",
+        pdfSectionFooterFmt = { sec, count -> "End of $sec • Total items: $count" },
         titleFor = { type ->
             when (type) {
                 RecordType.CONTACTS -> "Contacts"
@@ -295,6 +305,11 @@ object AppStrings {
         actShareId = "آئی ڈی شیئر",
         actInvalid = "اس ڈیوائس کے لیے یہ ایکٹیویشن کی غلط ہے",
         actSuccess = "ایپ کامیابی سے ایکٹیویٹ ہو گئی!",
+        customDate = "مخصوص تاریخ",
+        pdfPassTitle = "پی ڈی ایف پاس ورڈ اور تاریخ فلٹر",
+        pdfPassHint = "AES-256 پاس ورڈ (اختیاری — خالی چھوڑ سکتے ہیں)",
+        pdfSaveBtn = "پی ڈی ایف بنائیں",
+        pdfSectionFooterFmt = { sec, count -> "اختتام: $sec • کل ریکارڈ: $count" },
         titleFor = { type ->
             when (type) {
                 RecordType.CONTACTS -> "رابطے"

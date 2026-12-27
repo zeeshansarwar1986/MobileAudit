@@ -104,7 +104,8 @@ class CdrDiagramView @JvmOverloads constructor(
             canvas.drawCircle(nx, ny, 34f, nodeStrokePaint)
             canvas.drawText("${b.total}", nx, ny + 7f, countPaint)
 
-            val shortNum = if (b.number.length > 10) ".." + b.number.takeLast(8) else b.number
+            val rawLabel = b.contactName?.takeIf { it.isNotBlank() } ?: b.number
+            val shortNum = if (rawLabel.length > 11) rawLabel.take(10) + ".." else rawLabel
             val labelY = if (ny > cy) ny + 54f else ny - 42f
             canvas.drawText(shortNum, nx, labelY, labelPaint)
         }
