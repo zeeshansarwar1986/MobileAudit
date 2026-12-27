@@ -1,0 +1,78 @@
+<resources>
+    <!-- Antigravity-inspired Clean Slate & Indigo Light Palette -->
+    <color name="primary">#4F46E5</color>
+    <color name="primary_soft">#EEF2FF</color>
+    <color name="primary_border">#C7D2FE</color>
+    <color name="on_primary">#FFFFFF</color>
+
+    <color name="bg_surface">#F5F7FB</color>
+    <color name="card_surface">#FFFFFF</color>
+    <color name="card_selected_bg">#F8FAFF</color>
+    <color name="card_stroke">#E2E8F0</color>
+    <color name="card_stroke_selected">#4F46E5</color>
+
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#64748B</color>
+    <color name="divider">#E2E8F0</color>
+
+    <color name="header_start">#0F172A</color>
+    <color name="header_mid">#1E293B</color>
+    <color name="header_end">#312E81</color>
+    <color name="header_chip_bg">#24FFFFFF</color>
+    <color name="header_chip_stroke">#38FFFFFF</color>
+    <color name="offline_dot">#34D399</color>
+
+    <!-- Restrained semantic accents (decent, subtle tints) -->
+    <color name="accent_contacts">#4F46E5</color>
+    <color name="accent_contacts_bg">#EEF2FF</color>
+
+    <color name="accent_calls">#059669</color>
+    <color name="accent_calls_bg">#ECFDF5</color>
+
+    <color name="accent_cdr">#0284C7</color>
+    <color name="accent_cdr_bg">#F0F9FF</color>
+
+    <color name="accent_sms">#D97706</color>
+    <color name="accent_sms_bg">#FFFBEB</color>
+
+    <color name="accent_apps">#7C3AED</color>
+    <color name="accent_apps_bg">#F5F3FF</color>
+
+    <color name="accent_images">#E11D48</color>
+    <color name="accent_images_bg">#FFF1F2</color>
+
+    <color name="accent_videos">#C026D3</color>
+    <color name="accent_videos_bg">#FDF4FF</color>
+
+    <color name="accent_screenshots">#0891B2</color>
+    <color name="accent_screenshots_bg">#ECFEFF</color>
+
+    <color name="accent_accounts">#2563EB</color>
+    <color name="accent_accounts_bg">#EFF6FF</color>
+
+    <color name="accent_sim">#0D9488</color>
+    <color name="accent_sim_bg">#F0FDFA</color>
+
+    <color name="accent_red_alert">#DC2626</color>
+    <color name="accent_red_alert_bg">#FEF2F2</color>
+
+    <color name="accent_device">#475569</color>
+    <color name="accent_device_bg">#F1F5F9</color>
+
+    <color name="accent_cell">#0369A1</color>
+    <color name="accent_cell_bg">#E0F2FE</color>
+
+    <color name="accent_location">#16A34A</color>
+    <color name="accent_location_bg">#DCFCE7</color>
+
+    <color name="accent_memory">#9333EA</color>
+    <color name="accent_memory_bg">#F3E8FF</color>
+
+    <color name="status_idle_bg">#FFFFFF</color>
+    <color name="status_success">#059669</color>
+    <color name="status_success_bg">#ECFDF5</color>
+    <color name="status_error">#DC2626</color>
+    <color name="status_error_bg">#FEF2F2</color>
+
+    <color name="white">#FFFFFF</color>
+</resources>
