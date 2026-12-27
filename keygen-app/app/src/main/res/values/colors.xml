@@ -1,0 +1,12 @@
+<resources>
+    <color name="kg_primary">#4F46E5</color>
+    <color name="kg_accent">#06B6D4</color>
+    <color name="kg_bg">#0B1020</color>
+    <color name="kg_card">#12192D</color>
+    <color name="kg_stroke">#222D4A</color>
+    <color name="kg_text">#F1F5F9</color>
+    <color name="kg_muted">#94A3B8</color>
+    <color name="kg_success">#34D399</color>
+    <color name="kg_success_bg">#0C2C26</color>
+    <color name="white">#FFFFFF</color>
+</resources>

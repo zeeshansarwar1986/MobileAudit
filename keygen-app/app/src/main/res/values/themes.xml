@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.KeyGen" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/kg_primary</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="android:colorBackground">@color/kg_bg</item>
+        <item name="android:statusBarColor">@color/kg_bg</item>
+        <item name="android:navigationBarColor">@color/kg_bg</item>
+    </style>
+</resources>

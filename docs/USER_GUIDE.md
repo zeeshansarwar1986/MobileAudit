@@ -1,8 +1,8 @@
-# موبائل آڈٹ (Mobile Audit v5.0) — مکمل مینول اور یوزر گائیڈ
+# موبائل آڈٹ (Mobile Audit v6.0 + KeyGen) — مکمل مینول اور یوزر گائیڈ
 
 **ادارہ:** Zeeshan Software Solution (زیشان سافٹ ویئر سلوشن)  
 **رابطہ:** `00923007487676`  
-**ورژن:** `5.0` (`versionCode=5` | `com.example.mobileaudit`)  
+**ورژن:** `6.0` (`versionCode=6` | `com.example.mobileaudit`) + **MobileAuditKeyGen `v1.0`**  
 **مطلوبہ سسٹم:** Android 7.0 (`API 24`) یا اس سے جدید (Android 14 / 15 سپورٹڈ)
 
 > **رازداری اور اجازت نامہ (Offline Privacy & Consent):**  

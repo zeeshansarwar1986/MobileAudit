@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.mobileaudit"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "5.0"
+        versionCode = 6
+        versionName = "6.0"
 
         // Keep both 64-bit and 32-bit real Android phone architectures (drops unused x86/x86_64 emulator libs)
         ndk {

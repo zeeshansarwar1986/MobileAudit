@@ -12,6 +12,7 @@ import android.graphics.BitmapFactory
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.media.ExifInterface
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -31,6 +32,8 @@ import android.telephony.CellInfoNr
 import android.telephony.CellInfoWcdma
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -40,17 +43,24 @@ class AuditDataLoader(
 ) {
     private val cr = context.contentResolver
     private val pm = context.packageManager
+    private val histPrefs by lazy { context.getSharedPreferences("audit_history", Context.MODE_PRIVATE) }
 
-    fun load(type: RecordType, s: UiStrings, maxRows: Int = 500): List<DetailRow> {
+    fun load(
+        type: RecordType,
+        s: UiStrings,
+        maxRows: Int = 500,
+        dateFilter: DateFilter = DateFilter.ALL
+    ): List<DetailRow> {
+        val minMs = dateFilter.minTimestampMs()
         return when (type) {
             RecordType.CONTACTS -> loadContacts(s, maxRows)
-            RecordType.CALL_LOGS -> loadCallLogs(s, maxRows)
-            RecordType.CALL_ANALYSIS -> loadCallAnalysis(s, maxRows)
-            RecordType.SMS -> loadSms(s, maxRows)
+            RecordType.CALL_LOGS -> loadCallLogs(s, maxRows, minMs)
+            RecordType.CALL_ANALYSIS -> loadCallAnalysis(s, maxRows, minMs)
+            RecordType.SMS -> loadSms(s, maxRows, minMs)
             RecordType.APPS -> loadApps(s)
-            RecordType.IMAGES -> loadImages(s, onlyScreenshots = false, maxRows = maxRows)
-            RecordType.VIDEOS -> loadVideos(s, maxRows)
-            RecordType.SCREENSHOTS -> loadImages(s, onlyScreenshots = true, maxRows = maxRows)
+            RecordType.IMAGES -> loadImages(s, onlyScreenshots = false, maxRows = maxRows, minMs = minMs)
+            RecordType.VIDEOS -> loadVideos(s, maxRows, minMs)
+            RecordType.SCREENSHOTS -> loadImages(s, onlyScreenshots = true, maxRows = maxRows, minMs = minMs)
             RecordType.ACCOUNTS -> loadAccounts(s)
             RecordType.SIM -> loadSimInfo(s)
             RecordType.CELL_ID -> loadCellId(s)
@@ -184,7 +194,7 @@ class AuditDataLoader(
         return if (list.isEmpty()) listOf(DetailRow(s.noRecords, "", s.noRecords)) else list
     }
 
-    private fun loadCallLogs(s: UiStrings, maxRows: Int): List<DetailRow> {
+    private fun loadCallLogs(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         try {
@@ -196,6 +206,8 @@ class AuditDataLoader(
             )?.use {
                 var c = 0
                 while (it.moveToNext() && c < maxRows) {
+                    val timeMs = it.getLong(2)
+                    if (minMs > 0 && timeMs < minMs) continue
                     val number = it.getString(0) ?: s.unknown
                     val typeLabel = when (it.getInt(1)) {
                         CallLog.Calls.INCOMING_TYPE -> s.incoming
@@ -209,7 +221,7 @@ class AuditDataLoader(
                         CallLog.Calls.MISSED_TYPE -> "MISSED"
                         else -> "OTHER"
                     }
-                    val date = sdf.format(Date(it.getLong(2)))
+                    val date = sdf.format(Date(timeMs))
                     val dur = it.getString(3) ?: "0"
                     list.add(
                         DetailRow(
@@ -229,9 +241,8 @@ class AuditDataLoader(
         return if (list.isEmpty()) listOf(DetailRow(s.noRecords, "", s.noRecords)) else list
     }
 
-    private fun loadCallAnalysis(s: UiStrings, maxRows: Int): List<DetailRow> {
+    fun loadCdrBuckets(s: UiStrings, maxRows: Int = 500, minMs: Long = 0L): List<CdrBucket> {
         val map = LinkedHashMap<String, CdrBucket>()
-        val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         try {
             cr.query(
                 CallLog.Calls.CONTENT_URI,
@@ -240,6 +251,8 @@ class AuditDataLoader(
                 CallLog.Calls.DATE + " DESC"
             )?.use {
                 while (it.moveToNext()) {
+                    val dt = it.getLong(2)
+                    if (minMs > 0 && dt < minMs) continue
                     val raw = (it.getString(0) ?: s.unknown).trim()
                     val key = if (raw.isEmpty()) s.unknown else raw.replace("\\s+".toRegex(), "")
                     val b = map.getOrPut(key) { CdrBucket(raw.ifEmpty { s.unknown }) }
@@ -249,17 +262,23 @@ class AuditDataLoader(
                         CallLog.Calls.OUTGOING_TYPE -> b.outgoing++
                         CallLog.Calls.MISSED_TYPE -> b.missed++
                     }
-                    val dt = it.getLong(2)
                     if (dt > b.lastDate) b.lastDate = dt
                     b.durationSec += (it.getString(3)?.toLongOrNull() ?: 0L)
                 }
             }
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return map.values.sortedByDescending { it.total }.take(maxRows)
+    }
+
+    private fun loadCallAnalysis(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
+        val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
+        val sorted = try {
+            loadCdrBuckets(s, maxRows, minMs)
         } catch (_: SecurityException) {
             return listOf(DetailRow(s.permDeniedText, "READ_CALL_LOG", s.permDeniedText))
-        } catch (e: Exception) {
-            return listOf(DetailRow(e.message ?: s.noRecords, "", s.noRecords))
         }
-        val sorted = map.values.sortedByDescending { it.total }.take(maxRows)
         if (sorted.isEmpty()) return listOf(DetailRow(s.noRecords, "", s.noRecords))
         return sorted.mapIndexed { idx, b ->
             val last = if (b.lastDate > 0) sdf.format(Date(b.lastDate)) else "-"
@@ -272,7 +291,7 @@ class AuditDataLoader(
         }
     }
 
-    private fun loadSms(s: UiStrings, maxRows: Int): List<DetailRow> {
+    private fun loadSms(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         try {
@@ -284,9 +303,11 @@ class AuditDataLoader(
             )?.use {
                 var c = 0
                 while (it.moveToNext() && c < maxRows) {
+                    val timeMs = it.getLong(2)
+                    if (minMs > 0 && timeMs < minMs) continue
                     val addr = it.getString(0) ?: s.unknown
                     val body = it.getString(1)?.replace("\n", " ") ?: ""
-                    val date = sdf.format(Date(it.getLong(2)))
+                    val date = sdf.format(Date(timeMs))
                     list.add(
                         DetailRow(
                             title = "$addr  •  $date",
@@ -347,7 +368,7 @@ class AuditDataLoader(
         }
     }
 
-    private fun loadImages(s: UiStrings, onlyScreenshots: Boolean, maxRows: Int): List<DetailRow> {
+    private fun loadImages(s: UiStrings, onlyScreenshots: Boolean, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -369,10 +390,12 @@ class AuditDataLoader(
                 MediaStore.Images.Media.DATE_ADDED + " DESC"
             )?.use {
                 while (it.moveToNext() && list.size < maxRows) {
+                    val timeMs = it.getLong(3) * 1000L
+                    if (minMs > 0 && timeMs < minMs) continue
                     val name = it.getString(0) ?: s.unknown
                     val album = it.getString(1) ?: "-"
                     val size = formatSize(it.getLong(2))
-                    val date = sdf.format(Date(it.getLong(3) * 1000L))
+                    val date = sdf.format(Date(timeMs))
                     val path = it.getString(4) ?: ""
                     if (onlyScreenshots && !isScreenshotRow(name, path)) continue
                     list.add(
@@ -392,7 +415,7 @@ class AuditDataLoader(
         return if (list.isEmpty()) listOf(DetailRow(s.noRecords, "", s.noRecords)) else list
     }
 
-    private fun loadVideos(s: UiStrings, maxRows: Int): List<DetailRow> {
+    private fun loadVideos(s: UiStrings, maxRows: Int, minMs: Long = 0L): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
         val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         try {
@@ -409,11 +432,13 @@ class AuditDataLoader(
                 MediaStore.Video.Media.DATE_ADDED + " DESC"
             )?.use {
                 while (it.moveToNext() && list.size < maxRows) {
+                    val timeMs = it.getLong(4) * 1000L
+                    if (minMs > 0 && timeMs < minMs) continue
                     val name = it.getString(0) ?: s.unknown
                     val album = it.getString(1) ?: "-"
                     val size = formatSize(it.getLong(2))
                     val dur = formatDuration(it.getLong(3) / 1000L)
-                    val date = sdf.format(Date(it.getLong(4) * 1000L))
+                    val date = sdf.format(Date(timeMs))
                     list.add(
                         DetailRow(
                             title = name,
@@ -576,6 +601,15 @@ class AuditDataLoader(
         )
     }
 
+    private fun signalQualityLabel(dbm: Int, s: UiStrings): String {
+        return when {
+            dbm >= -85 -> if (s.isUrdu) "بہترین" else "Excellent"
+            dbm >= -100 -> if (s.isUrdu) "اچھا" else "Good"
+            dbm >= -112 -> if (s.isUrdu) "درمیانہ" else "Fair"
+            else -> if (s.isUrdu) "کمزور" else "Poor"
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun countCells(): Int {
         return try {
@@ -589,6 +623,7 @@ class AuditDataLoader(
     @SuppressLint("MissingPermission")
     private fun loadCellId(s: UiStrings): List<DetailRow> {
         val list = mutableListOf<DetailRow>()
+        val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
         try {
             val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
                 ?: return listOf(DetailRow(s.noRecords, "", s.noRecords))
@@ -602,67 +637,116 @@ class AuditDataLoader(
                 )
             )
             val cells = tm.allCellInfo
-            if (cells.isNullOrEmpty()) {
-                list.add(DetailRow(s.noRecords, "", s.noRecords))
-                return list
+            val arr = try {
+                JSONArray(histPrefs.getString("tower_history", "[]"))
+            } catch (_: Exception) {
+                JSONArray()
             }
-            cells.forEachIndexed { idx, cell ->
-                val tag = if (cell.isRegistered) {
-                    if (s.isUrdu) "فعال" else "Serving"
-                } else {
-                    if (s.isUrdu) "قریبی" else "Neighbor"
-                }
-                when (cell) {
-                    is CellInfoLte -> {
-                        val id = cell.cellIdentity
-                        val ss = cell.cellSignalStrength
-                        val mcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mccString ?: "-" else "-"
-                        val mnc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mncString ?: "-" else "-"
-                        list.add(
-                            DetailRow(
-                                title = "#${idx + 1} LTE [$tag] • CI: ${id.ci}",
-                                subtitle = "TAC: ${id.tac} • PCI: ${id.pci} • MCC/MNC: $mcc/$mnc • ${ss.dbm} dBm",
-                                pdfLine = "• LTE [$tag] CI:${id.ci} TAC:${id.tac} PCI:${id.pci} ($mcc/$mnc) ${ss.dbm}dBm"
-                            )
-                        )
+            val now = System.currentTimeMillis()
+            val seenNow = HashSet<String>()
+
+            if (!cells.isNullOrEmpty()) {
+                cells.forEachIndexed { idx, cell ->
+                    val tag = if (cell.isRegistered) {
+                        if (s.isUrdu) "فعال" else "Serving"
+                    } else {
+                        if (s.isUrdu) "قریبی" else "Neighbor"
                     }
-                    is CellInfoGsm -> {
-                        val id = cell.cellIdentity
-                        val ss = cell.cellSignalStrength
-                        list.add(
-                            DetailRow(
-                                title = "#${idx + 1} GSM [$tag] • CID: ${id.cid}",
-                                subtitle = "LAC: ${id.lac} • ARFCN: ${id.arfcn} • ${ss.dbm} dBm",
-                                pdfLine = "• GSM [$tag] CID:${id.cid} LAC:${id.lac} ${ss.dbm}dBm"
-                            )
-                        )
-                    }
-                    is CellInfoWcdma -> {
-                        val id = cell.cellIdentity
-                        val ss = cell.cellSignalStrength
-                        list.add(
-                            DetailRow(
-                                title = "#${idx + 1} WCDMA [$tag] • CID: ${id.cid}",
-                                subtitle = "LAC: ${id.lac} • PSC: ${id.psc} • ${ss.dbm} dBm",
-                                pdfLine = "• WCDMA [$tag] CID:${id.cid} LAC:${id.lac} PSC:${id.psc} ${ss.dbm}dBm"
-                            )
-                        )
-                    }
-                    else -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cell is CellInfoNr) {
-                            val id = cell.cellIdentity as? android.telephony.CellIdentityNr
-                            val ss = cell.cellSignalStrength as? android.telephony.CellSignalStrengthNr
-                            if (id != null) {
-                                list.add(
-                                    DetailRow(
-                                        title = "#${idx + 1} 5G NR [$tag] • NCI: ${id.nci}",
-                                        subtitle = "TAC: ${id.tac} • PCI: ${id.pci} • ${ss?.dbm ?: 0} dBm",
-                                        pdfLine = "• 5G NR [$tag] NCI:${id.nci} TAC:${id.tac} PCI:${id.pci} ${ss?.dbm ?: 0}dBm"
-                                    )
-                                )
+                    var rowTitle = ""
+                    var rowSub = ""
+                    var pdf = ""
+                    var uniqueKey = ""
+                    when (cell) {
+                        is CellInfoLte -> {
+                            val id = cell.cellIdentity
+                            val ss = cell.cellSignalStrength
+                            val mcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mccString ?: "-" else "-"
+                            val mnc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mncString ?: "-" else "-"
+                            val q = signalQualityLabel(ss.dbm, s)
+                            uniqueKey = "LTE:${id.ci}:${id.tac}"
+                            rowTitle = "#${idx + 1} LTE [$tag] • CI: ${id.ci}"
+                            rowSub = "TAC: ${id.tac} • PCI: ${id.pci} • $mcc/$mnc • ${ss.dbm} dBm (ASU ${ss.asuLevel}, $q)"
+                            pdf = "• LTE [$tag] CI:${id.ci} TAC:${id.tac} PCI:${id.pci} ($mcc/$mnc) ${ss.dbm}dBm ($q)"
+                        }
+                        is CellInfoGsm -> {
+                            val id = cell.cellIdentity
+                            val ss = cell.cellSignalStrength
+                            val q = signalQualityLabel(ss.dbm, s)
+                            uniqueKey = "GSM:${id.cid}:${id.lac}"
+                            rowTitle = "#${idx + 1} GSM [$tag] • CID: ${id.cid}"
+                            rowSub = "LAC: ${id.lac} • ARFCN: ${id.arfcn} • ${ss.dbm} dBm (ASU ${ss.asuLevel}, $q)"
+                            pdf = "• GSM [$tag] CID:${id.cid} LAC:${id.lac} ${ss.dbm}dBm ($q)"
+                        }
+                        is CellInfoWcdma -> {
+                            val id = cell.cellIdentity
+                            val ss = cell.cellSignalStrength
+                            val q = signalQualityLabel(ss.dbm, s)
+                            uniqueKey = "WCDMA:${id.cid}:${id.lac}"
+                            rowTitle = "#${idx + 1} WCDMA [$tag] • CID: ${id.cid}"
+                            rowSub = "LAC: ${id.lac} • PSC: ${id.psc} • ${ss.dbm} dBm (ASU ${ss.asuLevel}, $q)"
+                            pdf = "• WCDMA [$tag] CID:${id.cid} LAC:${id.lac} PSC:${id.psc} ${ss.dbm}dBm ($q)"
+                        }
+                        else -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cell is CellInfoNr) {
+                                val id = cell.cellIdentity as? android.telephony.CellIdentityNr
+                                val ss = cell.cellSignalStrength as? android.telephony.CellSignalStrengthNr
+                                if (id != null) {
+                                    val dbm = ss?.dbm ?: -99
+                                    val q = signalQualityLabel(dbm, s)
+                                    uniqueKey = "5G:${id.nci}:${id.tac}"
+                                    rowTitle = "#${idx + 1} 5G NR [$tag] • NCI: ${id.nci}"
+                                    rowSub = "TAC: ${id.tac} • PCI: ${id.pci} • $dbm dBm ($q)"
+                                    pdf = "• 5G NR [$tag] NCI:${id.nci} TAC:${id.tac} PCI:${id.pci} ${dbm}dBm ($q)"
+                                }
                             }
                         }
                     }
+                    if (rowTitle.isNotEmpty()) {
+                        list.add(DetailRow(rowTitle, rowSub, pdf))
+                        if (seenNow.add(uniqueKey)) {
+                            val obj = JSONObject().apply {
+                                put("k", uniqueKey)
+                                put("t", rowTitle.replace("#${idx + 1} ", ""))
+                                put("s", rowSub)
+                                put("ts", now)
+                            }
+                            arr.put(obj)
+                        }
+                    }
+                }
+                // Keep latest 80 tower history entries
+                val trimmed = JSONArray()
+                val start = (arr.length() - 80).coerceAtLeast(0)
+                for (i in start until arr.length()) trimmed.put(arr.get(i))
+                histPrefs.edit().putString("tower_history", trimmed.toString()).apply()
+            }
+
+            // Append recorded tower history
+            val savedArr = try {
+                JSONArray(histPrefs.getString("tower_history", "[]"))
+            } catch (_: Exception) {
+                JSONArray()
+            }
+            if (savedArr.length() > 0) {
+                list.add(
+                    DetailRow(
+                        title = if (s.isUrdu) "محفوظ شدہ ٹاور ہسٹری (${savedArr.length()})" else "Recorded Tower History (${savedArr.length()})",
+                        subtitle = if (s.isUrdu) "فون جن ٹاورز کی رینج میں رہا" else "Cell towers logged across scans",
+                        pdfLine = "--- TOWER HISTORY (${savedArr.length()}) ---"
+                    )
+                )
+                for (i in savedArr.length() - 1 downTo 0) {
+                    val o = savedArr.getJSONObject(i)
+                    val ts = sdf.format(Date(o.optLong("ts", now)))
+                    val t = o.optString("t", "")
+                    val sub = o.optString("s", "")
+                    list.add(
+                        DetailRow(
+                            title = "$t  •  $ts",
+                            subtitle = sub,
+                            pdfLine = "• [$ts] $t | $sub"
+                        )
+                    )
                 }
             }
         } catch (_: SecurityException) {
@@ -697,7 +781,7 @@ class AuditDataLoader(
             } catch (_: Exception) {
                 null
             }
-            LocationSnapshot(
+            val snap = LocationSnapshot(
                 lat = found.latitude,
                 lng = found.longitude,
                 accuracyM = found.accuracy,
@@ -706,6 +790,8 @@ class AuditDataLoader(
                 timeMs = found.time,
                 address = addr
             )
+            saveLocationSnapshot(snap)
+            snap
         } catch (_: SecurityException) {
             null
         } catch (_: Exception) {
@@ -713,30 +799,140 @@ class AuditDataLoader(
         }
     }
 
+    private fun saveLocationSnapshot(snap: LocationSnapshot) {
+        try {
+            val arr = JSONArray(histPrefs.getString("loc_history", "[]"))
+            val last = if (arr.length() > 0) arr.getJSONObject(arr.length() - 1) else null
+            val samePlace = last != null &&
+                kotlin.math.abs(last.optDouble("lat") - snap.lat) < 0.0002 &&
+                kotlin.math.abs(last.optDouble("lng") - snap.lng) < 0.0002
+            if (!samePlace) {
+                arr.put(JSONObject().apply {
+                    put("lat", snap.lat)
+                    put("lng", snap.lng)
+                    put("acc", snap.accuracyM.toDouble())
+                    put("alt", snap.altitudeM)
+                    put("prov", snap.provider)
+                    put("ts", snap.timeMs)
+                    put("addr", snap.address ?: "")
+                })
+                val trimmed = JSONArray()
+                val start = (arr.length() - 60).coerceAtLeast(0)
+                for (i in start until arr.length()) trimmed.put(arr.get(i))
+                histPrefs.edit().putString("loc_history", trimmed.toString()).apply()
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun getLocationHistory(): List<LocationSnapshot> {
+        val list = mutableListOf<LocationSnapshot>()
+        val current = getBestLocationSnapshot()
+        if (current != null) list.add(current)
+
+        try {
+            val arr = JSONArray(histPrefs.getString("loc_history", "[]"))
+            for (i in arr.length() - 1 downTo 0) {
+                val o = arr.getJSONObject(i)
+                val snap = LocationSnapshot(
+                    lat = o.optDouble("lat"),
+                    lng = o.optDouble("lng"),
+                    accuracyM = o.optDouble("acc", 20.0).toFloat(),
+                    altitudeM = o.optDouble("alt", 0.0),
+                    provider = o.optString("prov", "history"),
+                    timeMs = o.optLong("ts", 0L),
+                    address = o.optString("addr", "").ifBlank { null }
+                )
+                if (list.none { kotlin.math.abs(it.lat - snap.lat) < 0.0002 && kotlin.math.abs(it.lng - snap.lng) < 0.0002 }) {
+                    list.add(snap)
+                }
+            }
+        } catch (_: Exception) {}
+
+        // Also extract EXIF GPS tags from recent Camera/Gallery photos (where this phone has been)
+        try {
+            cr.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED),
+                null, null,
+                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                var checked = 0
+                while (cursor.moveToNext() && checked < 60 && list.size < 40) {
+                    checked++
+                    val id = cursor.getLong(0)
+                    val dateMs = cursor.getLong(1) * 1000L
+                    val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
+                    try {
+                        cr.openInputStream(uri)?.use { stream ->
+                            val exif = ExifInterface(stream)
+                            val latLong = FloatArray(2)
+                            if (exif.getLatLong(latLong)) {
+                                val lat = latLong[0].toDouble()
+                                val lng = latLong[1].toDouble()
+                                if (list.none { kotlin.math.abs(it.lat - lat) < 0.0005 && kotlin.math.abs(it.lng - lng) < 0.0005 }) {
+                                    list.add(
+                                        LocationSnapshot(
+                                            lat = lat,
+                                            lng = lng,
+                                            accuracyM = 25f,
+                                            altitudeM = exif.getAltitude(0.0),
+                                            provider = "Photo EXIF",
+                                            timeMs = dateMs,
+                                            address = null
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {}
+
+        return list
+    }
+
     private fun loadLocationInfo(s: UiStrings): List<DetailRow> {
-        val loc = try {
-            getBestLocationSnapshot()
+        val history = try {
+            getLocationHistory()
         } catch (_: SecurityException) {
             return listOf(DetailRow(s.permDeniedText, "ACCESS_FINE_LOCATION", s.permDeniedText))
         }
-        if (loc == null) {
+        if (history.isEmpty()) {
             return listOf(DetailRow(s.noLocationFound, "GPS / Network", "• ${s.noLocationFound}"))
         }
-        val sdf = SimpleDateFormat("dd/MM/yy HH:mm:ss", Locale.getDefault())
-        val timeStr = if (loc.timeMs > 0) sdf.format(Date(loc.timeMs)) else "-"
-        val latStr = String.format(Locale.US, "%.6f", loc.lat)
-        val lngStr = String.format(Locale.US, "%.6f", loc.lng)
+        val sdf = SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault())
+        val rows = mutableListOf<DetailRow>()
+        val latest = history.first()
+        val latStr = String.format(Locale.US, "%.6f", latest.lat)
+        val lngStr = String.format(Locale.US, "%.6f", latest.lng)
         val mapUrl = "https://maps.google.com/?q=$latStr,$lngStr"
 
-        val rows = mutableListOf(
-            DetailRow(if (s.isUrdu) "عرض البلد / طول البلد" else "Latitude / Longitude", "$latStr, $lngStr", "• Coordinates: $latStr, $lngStr"),
-            DetailRow(if (s.isUrdu) "درستگی (Accuracy)" else "Accuracy", "${loc.accuracyM.toInt()} m • ${loc.provider}", "• Accuracy: ${loc.accuracyM.toInt()}m (${loc.provider})"),
-            DetailRow(if (s.isUrdu) "بلندی (Altitude)" else "Altitude", "${loc.altitudeM.toInt()} m", "• Altitude: ${loc.altitudeM.toInt()}m"),
-            DetailRow(if (s.isUrdu) "وقت" else "Timestamp", timeStr, "• Time: $timeStr"),
-            DetailRow(if (s.isUrdu) "میپ لنک" else "Map Link", mapUrl, "• Map: $mapUrl")
+        rows.add(DetailRow(if (s.isUrdu) "موجودہ / آخری لوکیشن" else "Current / Latest Location", "$latStr, $lngStr", "• Latest: $latStr, $lngStr"))
+        if (!latest.address.isNullOrBlank()) {
+            rows.add(DetailRow(if (s.isUrdu) "پتہ (Address)" else "Address", latest.address, "• Address: ${latest.address}"))
+        }
+        rows.add(DetailRow(if (s.isUrdu) "میپ لنک" else "Map Link", mapUrl, "• Map: $mapUrl"))
+
+        rows.add(
+            DetailRow(
+                title = if (s.isUrdu) "لوکیشن ہسٹری (${history.size} مقامات)" else "Location History (${history.size} points)",
+                subtitle = if (s.isUrdu) "فون جن مقامات پر رہا (GPS + تصاویر EXIF)" else "Places visited (GPS + Photo EXIF)",
+                pdfLine = "--- LOCATION HISTORY (${history.size}) ---"
+            )
         )
-        if (!loc.address.isNullOrBlank()) {
-            rows.add(1, DetailRow(if (s.isUrdu) "پتہ (Address)" else "Address", loc.address, "• Address: ${loc.address}"))
+        history.forEachIndexed { idx, pt ->
+            val pLat = String.format(Locale.US, "%.5f", pt.lat)
+            val pLng = String.format(Locale.US, "%.5f", pt.lng)
+            val tStr = if (pt.timeMs > 0) sdf.format(Date(pt.timeMs)) else "-"
+            val addrPart = if (!pt.address.isNullOrBlank()) " • ${pt.address}" else ""
+            rows.add(
+                DetailRow(
+                    title = "#${idx + 1} $pLat, $pLng (${pt.provider})",
+                    subtitle = "$tStr • ±${pt.accuracyM.toInt()}m$addrPart",
+                    pdfLine = "• #${idx + 1} [$tStr] $pLat, $pLng (${pt.provider})$addrPart"
+                )
+            )
         }
         return rows
     }

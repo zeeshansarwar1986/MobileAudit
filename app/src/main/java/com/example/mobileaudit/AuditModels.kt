@@ -47,3 +47,23 @@ data class LocationSnapshot(
     val timeMs: Long,
     val address: String?
 )
+
+enum class DateFilter {
+    ALL, TODAY, DAYS_7, DAYS_30;
+
+    fun minTimestampMs(): Long {
+        if (this == ALL) return 0L
+        val cal = java.util.Calendar.getInstance()
+        return when (this) {
+            TODAY -> {
+                cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+                cal.set(java.util.Calendar.MINUTE, 0)
+                cal.set(java.util.Calendar.SECOND, 0)
+                cal.timeInMillis
+            }
+            DAYS_7 -> System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+            DAYS_30 -> System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+            ALL -> 0L
+        }
+    }
+}

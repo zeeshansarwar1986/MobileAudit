@@ -1,7 +1,11 @@
 package com.example.mobileaudit
 
 import android.Manifest
+import android.app.Activity
 import android.app.Dialog
+import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -16,7 +20,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.Editable
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.text.TextWatcher
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -26,6 +34,7 @@ import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -39,10 +48,13 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -51,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootLayout: View
     private lateinit var tvOfflineBadge: TextView
     private lateinit var btnTheme: ImageButton
+    private lateinit var btnUiSize: TextView
     private lateinit var btnLang: TextView
     private lateinit var btnAbout: TextView
     private lateinit var tvAppTitle: TextView
@@ -73,7 +86,9 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("mobile_audit_prefs", Context.MODE_PRIVATE) }
     private var isUrdu = false
     private var isDark = false
+    private var uiSize = 0 // 0=Small(3col), 1=Medium(2col), 2=Large(2col Accessibility)
     private var lastPdfUri: Uri? = null
+    private var lockVerified = false
 
     private val selectedTypes = LinkedHashSet(RecordType.values().toList())
     private val tileViews = EnumMap<RecordType, TileHolder>(RecordType::class.java)
@@ -101,8 +116,11 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val REQ_PERMS = 401
+        const val REQ_LOCK = 402
         const val KEY_URDU = "lang_urdu"
         const val KEY_DARK = "theme_dark"
+        const val KEY_UI_SIZE = "ui_size"
+        const val KEY_APP_LOCK = "app_lock"
     }
 
     private data class TileHolder(
@@ -124,6 +142,7 @@ class MainActivity : AppCompatActivity() {
         )
         super.onCreate(savedInstanceState)
         isUrdu = prefs.getBoolean(KEY_URDU, false)
+        uiSize = prefs.getInt(KEY_UI_SIZE, 0).coerceIn(0, 2)
 
         setContentView(R.layout.activity_main)
         classifier = RedAlertClassifier(this)
@@ -134,12 +153,100 @@ class MainActivity : AppCompatActivity() {
         setupActions()
         applyLanguageAndTheme()
         refreshCountsAsync()
+
+        if (!LicenseManager.isActivated(this)) {
+            showActivationDialog()
+        } else if (prefs.getBoolean(KEY_APP_LOCK, false) && !lockVerified) {
+            promptDeviceLock()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun promptDeviceLock() {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return
+        if (km.isKeyguardSecure) {
+            val intent = km.createConfirmDeviceCredentialIntent(strings().appTitle, strings().unlockPrompt)
+            if (intent != null) {
+                startActivityForResult(intent, REQ_LOCK)
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_LOCK) {
+            if (resultCode == Activity.RESULT_OK) {
+                lockVerified = true
+            } else {
+                finish()
+            }
+        }
+    }
+
+    private fun showActivationDialog() {
+        val s = strings()
+        val hwId = LicenseManager.getHardwareId(this)
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+            layoutDirection = if (s.isUrdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        }
+        val tvDesc = TextView(this).apply {
+            text = "${s.actDesc}\n\n${s.actHwLabel}:\n$hwId"
+            textSize = 13f
+            setTextIsSelectable(true)
+        }
+        val etKey = EditText(this).apply {
+            hint = s.actKeyHint
+            setSingleLine(true)
+        }
+        container.addView(tvDesc)
+        container.addView(etKey)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(s.actTitle)
+            .setView(container)
+            .setCancelable(false)
+            .setPositiveButton(s.actActivate, null)
+            .setNeutralButton(s.actCopyId, null)
+            .setNegativeButton(s.actShareId, null)
+            .create()
+
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val entered = etKey.text?.toString() ?: ""
+                if (LicenseManager.verifyAndActivate(this, entered)) {
+                    Toast.makeText(this, s.actSuccess, Toast.LENGTH_LONG).show()
+                    dlg.dismiss()
+                } else {
+                    etKey.error = s.actInvalid
+                }
+            }
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Hardware ID", hwId))
+                Toast.makeText(this, hwId, Toast.LENGTH_SHORT).show()
+            }
+            dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "Mobile Audit Hardware ID: $hwId")
+                }
+                startActivity(Intent.createChooser(share, s.actShareId))
+            }
+        }
+        dlg.show()
     }
 
     private fun bindViews() {
         rootLayout = findViewById(R.id.rootLayout)
         tvOfflineBadge = findViewById(R.id.tvOfflineBadge)
         btnTheme = findViewById(R.id.btnTheme)
+        btnUiSize = findViewById(R.id.btnUiSize)
         btnLang = findViewById(R.id.btnLang)
         btnAbout = findViewById(R.id.btnAbout)
         tvAppTitle = findViewById(R.id.tvAppTitle)
@@ -158,11 +265,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildCompactGrid() {
+        val cols = if (uiSize == 0) 3 else 2
         gridTiles.removeAllViews()
+        gridTiles.columnCount = cols
         tileViews.clear()
+
         val inflater = LayoutInflater.from(this)
         val density = resources.displayMetrics.density
-        val marginPx = (2.5f * density).toInt()
+        val marginPx = ((if (uiSize == 0) 2.5f else 4f) * density).toInt()
+
+        val iconBoxDp = when (uiSize) { 0 -> 24; 1 -> 32; else -> 42 }
+        val iconDp = when (uiSize) { 0 -> 13; 1 -> 18; else -> 24 }
+        val titleSp = when (uiSize) { 0 -> 10.5f; 1 -> 13f; else -> 15.5f }
+        val countSp = when (uiSize) { 0 -> 9f; 1 -> 10.5f; else -> 12f }
+        val descSp = when (uiSize) { 0 -> 8.5f; 1 -> 10f; else -> 11.5f }
 
         RecordType.values().forEachIndexed { index, type ->
             val v = inflater.inflate(R.layout.item_audit_tile, gridTiles, false)
@@ -174,6 +290,18 @@ class MainActivity : AppCompatActivity() {
             val desc = v.findViewById<TextView>(R.id.tileDesc)
             val check = v.findViewById<MaterialCheckBox>(R.id.tileCheck)
 
+            iconBg.layoutParams = iconBg.layoutParams.apply {
+                width = (iconBoxDp * density).toInt()
+                height = (iconBoxDp * density).toInt()
+            }
+            icon.layoutParams = icon.layoutParams.apply {
+                width = (iconDp * density).toInt()
+                height = (iconDp * density).toInt()
+            }
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, titleSp)
+            count.setTextSize(TypedValue.COMPLEX_UNIT_SP, countSp)
+            desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, descSp)
+
             val accent = ContextCompat.getColor(this, type.accentColorRes)
             val accentBg = ContextCompat.getColor(this, type.accentBgRes)
 
@@ -184,8 +312,8 @@ class MainActivity : AppCompatActivity() {
             check.buttonTintList = ColorStateList.valueOf(accent)
 
             val params = GridLayout.LayoutParams(
-                GridLayout.spec(index / 3),
-                GridLayout.spec(index % 3, 1f)
+                GridLayout.spec(index / cols),
+                GridLayout.spec(index % cols, 1f)
             ).apply {
                 width = 0
                 height = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -212,6 +340,13 @@ class MainActivity : AppCompatActivity() {
             AppCompatDelegate.setDefaultNightMode(
                 if (isDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
             )
+        }
+
+        btnUiSize.setOnClickListener {
+            uiSize = (uiSize + 1) % 3
+            prefs.edit().putInt(KEY_UI_SIZE, uiSize).apply()
+            buildCompactGrid()
+            applyLanguageAndTheme()
         }
 
         btnLang.setOnClickListener {
@@ -274,6 +409,7 @@ class MainActivity : AppCompatActivity() {
         val s = strings()
         rootLayout.layoutDirection = if (s.isUrdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         btnTheme.setImageResource(if (isDark) R.drawable.ic_sun else R.drawable.ic_moon)
+        btnUiSize.text = s.uiSizeLabel(uiSize)
 
         tvOfflineBadge.text = s.offlineSecure
         btnLang.text = s.langToggle
@@ -391,6 +527,11 @@ class MainActivity : AppCompatActivity() {
                 RecordType.LOCATION_MAP -> {
                     set.add(Manifest.permission.ACCESS_FINE_LOCATION)
                     set.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        set.add(Manifest.permission.READ_MEDIA_IMAGES)
+                    } else {
+                        set.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }
                 }
                 RecordType.APPS, RecordType.DEVICE -> Unit
             }
@@ -458,11 +599,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAboutDialog() {
         val s = strings()
-        val msg = "${s.agencyName}\n${s.agencyPhone}\n${s.agencyVersion}\n\n${s.consentTitle}\n${s.consentBody}"
+        val hwId = LicenseManager.getHardwareId(this)
+        val tier = LicenseManager.getTier(this)
+        val lockOn = prefs.getBoolean(KEY_APP_LOCK, false)
+        val lockStatus = if (lockOn) "ON" else "OFF"
+        val msg = "${s.agencyName}\n${s.agencyPhone}\nVersion 6.0 ($tier)\nHardware ID: $hwId\n${s.lockApp}: $lockStatus\n\n${s.consentTitle}\n${s.consentBody}"
         AlertDialog.Builder(this)
             .setTitle(s.appTitle)
             .setMessage(msg)
             .setPositiveButton(s.aboutClose, null)
+            .setNeutralButton("${s.lockApp}: $lockStatus") { _, _ ->
+                prefs.edit().putBoolean(KEY_APP_LOCK, !lockOn).apply()
+                Toast.makeText(this, "${s.lockApp}: ${if (!lockOn) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
+            }
             .show()
     }
 
@@ -477,9 +626,17 @@ class MainActivity : AppCompatActivity() {
         val icon = view.findViewById<ImageView>(R.id.detailIcon)
         val title = view.findViewById<TextView>(R.id.detailTitle)
         val subtitle = view.findViewById<TextView>(R.id.detailSubtitle)
+        val btnExportCsv = view.findViewById<TextView>(R.id.btnExportCsv)
         val btnClose = view.findViewById<ImageButton>(R.id.btnCloseDetail)
         val etSearch = view.findViewById<EditText>(R.id.etSearch)
+        val dateFilterRow = view.findViewById<View>(R.id.dateFilterRow)
+        val chipGroupDate = view.findViewById<ChipGroup>(R.id.chipGroupDate)
+        val chipAll = view.findViewById<Chip>(R.id.chipAll)
+        val chipToday = view.findViewById<Chip>(R.id.chipToday)
+        val chip7d = view.findViewById<Chip>(R.id.chip7d)
+        val chip30d = view.findViewById<Chip>(R.id.chip30d)
         val offlineMapView = view.findViewById<OfflineMapView>(R.id.offlineMapView)
+        val cdrDiagramView = view.findViewById<CdrDiagramView>(R.id.cdrDiagramView)
         val btnAction = view.findViewById<MaterialButton>(R.id.btnDetailAction)
         val progress = view.findViewById<LinearProgressIndicator>(R.id.detailProgress)
         val rv = view.findViewById<RecyclerView>(R.id.rvDetail)
@@ -488,8 +645,20 @@ class MainActivity : AppCompatActivity() {
         title.text = s.titleFor(type)
         subtitle.text = s.shortDescFor(type)
         etSearch.hint = s.searchHint
+        btnExportCsv.text = s.exportCsv
         btnClose.contentDescription = s.close
         btnClose.setOnClickListener { dialog.dismiss() }
+
+        chipAll.text = s.dateFilterLabels[0]
+        chipToday.text = s.dateFilterLabels[1]
+        chip7d.text = s.dateFilterLabels[2]
+        chip30d.text = s.dateFilterLabels[3]
+
+        val supportsDateFilter = type in setOf(
+            RecordType.CALL_LOGS, RecordType.CALL_ANALYSIS, RecordType.SMS,
+            RecordType.IMAGES, RecordType.VIDEOS, RecordType.SCREENSHOTS
+        )
+        dateFilterRow.visibility = if (supportsDateFilter) View.VISIBLE else View.GONE
 
         val allRows = mutableListOf<DetailRow>()
         val adapter = DetailAdapter(emptyList())
@@ -509,6 +678,62 @@ class MainActivity : AppCompatActivity() {
             adapter.submit(filtered)
         }
 
+        fun loadForFilter(df: DateFilter) {
+            progress.visibility = View.VISIBLE
+            Thread {
+                val loaded = loader.load(type, s, maxRows = 500, dateFilter = df)
+                val cdrBuckets = if (type == RecordType.CALL_ANALYSIS) {
+                    loader.loadCdrBuckets(s, maxRows = 8, minMs = df.minTimestampMs())
+                } else emptyList()
+                val locHist = if (type == RecordType.LOCATION_MAP) {
+                    loader.getLocationHistory()
+                } else emptyList()
+
+                runOnUiThread {
+                    if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
+                    progress.visibility = View.GONE
+                    allRows.clear()
+                    allRows.addAll(loaded)
+                    if (type == RecordType.CALL_ANALYSIS && cdrBuckets.isNotEmpty()) {
+                        cdrDiagramView.visibility = View.VISIBLE
+                        cdrDiagramView.setData(cdrBuckets, s.thisPhone)
+                    }
+                    if (type == RecordType.LOCATION_MAP && locHist.isNotEmpty()) {
+                        offlineMapView.visibility = View.VISIBLE
+                        offlineMapView.setLocations(locHist)
+                        val latest = locHist.first()
+                        btnAction.visibility = View.VISIBLE
+                        btnAction.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.accent_location))
+                        btnAction.text = s.openInMaps
+                        btnAction.setOnClickListener {
+                            val geoUri = Uri.parse("geo:${latest.lat},${latest.lng}?q=${latest.lat},${latest.lng}(MobileAudit)")
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, geoUri))
+                            } catch (_: Exception) {
+                                Toast.makeText(this, s.noMapApp, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    subtitle.text = if (type == RecordType.RED_ALERT) {
+                        if (classifier.isModelLoaded) s.aiModeLoaded else s.aiModeFallback
+                    } else {
+                        "${loaded.size} ${s.recordsWord}"
+                    }
+                    applyFilter(etSearch.text?.toString() ?: "")
+                }
+            }.start()
+        }
+
+        chipGroupDate.setOnCheckedStateChangeListener { _, checkedIds ->
+            val df = when (checkedIds.firstOrNull()) {
+                R.id.chipToday -> DateFilter.TODAY
+                R.id.chip7d -> DateFilter.DAYS_7
+                R.id.chip30d -> DateFilter.DAYS_30
+                else -> DateFilter.ALL
+            }
+            loadForFilter(df)
+        }
+
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(c: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(c: CharSequence?, start: Int, before: Int, count: Int) {
@@ -517,22 +742,21 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(e: Editable?) {}
         })
 
-        if (type == RecordType.LOCATION_MAP) {
-            val snap = loader.getBestLocationSnapshot()
-            if (snap != null) {
-                offlineMapView.visibility = View.VISIBLE
-                offlineMapView.setLocation(snap)
-                btnAction.visibility = View.VISIBLE
-                btnAction.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.accent_location))
-                btnAction.text = s.openInMaps
-                btnAction.setOnClickListener {
-                    val geoUri = Uri.parse("geo:${snap.lat},${snap.lng}?q=${snap.lat},${snap.lng}(MobileAudit)")
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, geoUri))
-                    } catch (_: Exception) {
-                        Toast.makeText(this, s.noMapApp, Toast.LENGTH_SHORT).show()
-                    }
+        btnExportCsv.setOnClickListener {
+            if (allRows.isEmpty()) return@setOnClickListener
+            val fn = "MobileAudit_${type.name}_${System.currentTimeMillis()}.csv"
+            val csv = buildString {
+                appendLine("Title,Details")
+                allRows.forEach { r ->
+                    val t = r.title.replace("\"", "\"\"")
+                    val sub = r.subtitle.replace("\"", "\"\"")
+                    appendLine("\"$t\",\"$sub\"")
                 }
+            }
+            if (saveCsv(csv, fn)) {
+                Toast.makeText(this, s.csvSavedFmt(fn), Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, s.pdfFailed, Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -562,24 +786,29 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        progress.visibility = View.VISIBLE
-        Thread {
-            val loaded = loader.load(type, s, maxRows = 500)
-            runOnUiThread {
-                if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
-                progress.visibility = View.GONE
-                allRows.clear()
-                allRows.addAll(loaded)
-                subtitle.text = if (type == RecordType.RED_ALERT) {
-                    if (classifier.isModelLoaded) s.aiModeLoaded else s.aiModeFallback
-                } else {
-                    "${loaded.size} ${s.recordsWord}"
-                }
-                applyFilter("")
-            }
-        }.start()
-
+        loadForFilter(DateFilter.ALL)
         dialog.show()
+    }
+
+    private fun saveCsv(csvContent: String, fileName: String): Boolean {
+        return try {
+            val out: OutputStream? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "text/csv")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                uri?.let { contentResolver.openOutputStream(it) }
+            } else {
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                FileOutputStream(File(dir, fileName))
+            }
+            out?.use { it.write(csvContent.toByteArray(Charsets.UTF_8)) } != null
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun setBusy(busy: Boolean, msg: String? = null) {
@@ -600,8 +829,9 @@ class MainActivity : AppCompatActivity() {
 
         Thread {
             val lines = mutableListOf(
-                "=== MOBILE AUDIT REPORT (v5.0) ===",
-                "${AppStrings.EN.agencyName} | ${AppStrings.EN.agencyPhone}",
+                "=== MOBILE AUDIT REPORT (v6.0) ===",
+                "${s.agencyName} | ${AppStrings.EN.agencyPhone}",
+                "Hardware ID: ${LicenseManager.getHardwareId(this)} (${LicenseManager.getTier(this)})",
                 "Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})",
                 "Generated: ${SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.getDefault()).format(Date())}",
                 "--------------------------------------------------"
@@ -609,12 +839,19 @@ class MainActivity : AppCompatActivity() {
             chosen.forEachIndexed { idx, type ->
                 lines.add("")
                 lines.add("[${idx + 1}] ${s.pdfSectionTitleFor(type)}:")
-                val rows = loader.load(type, AppStrings.EN, maxRows = 300)
+                val rows = loader.load(type, s, maxRows = 300)
                 rows.forEach { lines.add(it.pdfLine) }
             }
 
+            val sha256 = MessageDigest.getInstance("SHA-256")
+                .digest(lines.joinToString("\n").toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(16)
+            lines.add("")
+            lines.add("Evidence SHA-256 (16): $sha256")
+
             val fileName = "Mobile_Audit_${System.currentTimeMillis()}.pdf"
-            val savedUri = savePdf(lines, fileName)
+            val savedUri = savePdf(lines, fileName, sha256)
 
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -637,31 +874,35 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun savePdf(lines: List<String>, fileName: String): Uri? {
+    private fun savePdf(lines: List<String>, fileName: String, hashTag: String): Uri? {
         val pdfDocument = PdfDocument()
-        val bodyPaint = Paint().apply {
+        val bodyPaint = TextPaint().apply {
             textSize = 9.5f
             isAntiAlias = true
             color = 0xFF0F172A.toInt()
         }
-        val headingPaint = Paint().apply {
+        val headingPaint = TextPaint().apply {
             textSize = 10.5f
             isAntiAlias = true
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             color = 0xFF312E81.toInt()
         }
         val footerPaint = Paint().apply {
-            textSize = 8f
+            textSize = 7.5f
             isAntiAlias = true
             color = 0xFF64748B.toInt()
         }
 
+        val contentWidth = 523
         var pageNumber = 1
-        var y = 44f
+        var y = 40f
         var page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNumber).create())
 
         fun finishCurrentPage() {
-            page.canvas.drawText("Mobile Audit • Zeeshan Software Solution • Page $pageNumber", 40f, 820f, footerPaint)
+            page.canvas.drawText(
+                "Mobile Audit v6.0 • Zeeshan Software Solution • SHA:$hashTag • Page $pageNumber",
+                36f, 822f, footerPaint
+            )
             pdfDocument.finishPage(page)
         }
 
@@ -670,16 +911,25 @@ class MainActivity : AppCompatActivity() {
                 y += 8f
                 continue
             }
-            if (y > 792f) {
+            val isHeading = line.startsWith("===") || line.startsWith("[") || line.startsWith("---")
+            val paint = if (isHeading) headingPaint else bodyPaint
+            val layout = StaticLayout.Builder.obtain(line, 0, line.length, paint, contentWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(2f, 1f)
+                .setIncludePad(false)
+                .build()
+
+            if (y + layout.height > 792f) {
                 finishCurrentPage()
                 pageNumber++
                 page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNumber).create())
-                y = 44f
+                y = 40f
             }
-            val safe = line.take(92)
-            val isHeading = safe.startsWith("===") || safe.startsWith("[")
-            page.canvas.drawText(safe, 36f, y, if (isHeading) headingPaint else bodyPaint)
-            y += 14f
+            page.canvas.save()
+            page.canvas.translate(36f, y)
+            layout.draw(page.canvas)
+            page.canvas.restore()
+            y += layout.height + 4f
         }
         finishCurrentPage()
 

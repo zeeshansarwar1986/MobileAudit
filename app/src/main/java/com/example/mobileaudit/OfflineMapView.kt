@@ -14,7 +14,7 @@ class OfflineMapView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
-    private var snapshot: LocationSnapshot? = null
+    private var points: List<LocationSnapshot> = emptyList()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.accent_location_bg)
@@ -22,6 +22,11 @@ class OfflineMapView @JvmOverloads constructor(
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.card_stroke)
         strokeWidth = 2f
+    }
+    private val pathPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.primary)
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
     }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.accent_location)
@@ -35,17 +40,25 @@ class OfflineMapView @JvmOverloads constructor(
     private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.accent_red_alert)
     }
+    private val oldPinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.primary)
+    }
     private val centerDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.white)
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.text_primary)
-        textSize = 30f
+        textSize = 26f
         textAlign = Paint.Align.CENTER
     }
 
+    fun setLocations(list: List<LocationSnapshot>) {
+        points = list
+        invalidate()
+    }
+
     fun setLocation(loc: LocationSnapshot?) {
-        snapshot = loc
+        points = if (loc != null) listOf(loc) else emptyList()
         invalidate()
     }
 
@@ -54,49 +67,82 @@ class OfflineMapView @JvmOverloads constructor(
         val w = width.toFloat()
         val h = height.toFloat()
         val cx = w / 2f
-        val cy = h / 2f - 12f
+        val cy = h / 2f - 10f
 
         canvas.drawRoundRect(0f, 0f, w, h, 28f, 28f, bgPaint)
 
-        // Subtle map grid lines
         val step = 56f
-        var x = step
-        while (x < w) {
-            canvas.drawLine(x, 0f, x, h, gridPaint)
-            x += step
+        var gx = step
+        while (gx < w) {
+            canvas.drawLine(gx, 0f, gx, h, gridPaint)
+            gx += step
         }
-        var y = step
-        while (y < h) {
-            canvas.drawLine(0f, y, w, y, gridPaint)
-            y += step
+        var gy = step
+        while (gy < h) {
+            canvas.drawLine(0f, gy, w, gy, gridPaint)
+            gy += step
         }
 
-        // Crosshair axes
-        canvas.drawLine(0f, cy, w, cy, ringStrokePaint)
-        canvas.drawLine(cx, 0f, cx, h, ringStrokePaint)
+        if (points.isEmpty()) {
+            canvas.drawCircle(cx, cy, 42f, ringPaint)
+            canvas.drawCircle(cx, cy, 42f, ringStrokePaint)
+            canvas.drawText("No GPS fix", cx, h - 16f, textPaint)
+            return
+        }
 
-        // Accuracy halo
-        val radius = (minOf(w, h) * 0.25f)
-        canvas.drawCircle(cx, cy, radius, ringPaint)
-        canvas.drawCircle(cx, cy, radius, ringStrokePaint)
+        val minLat = points.minOf { it.lat }
+        val maxLat = points.maxOf { it.lat }
+        val minLng = points.minOf { it.lng }
+        val maxLng = points.maxOf { it.lng }
+        val latSpan = (maxLat - minLat).takeIf { it > 0.0001 } ?: 0.002
+        val lngSpan = (maxLng - minLng).takeIf { it > 0.0001 } ?: 0.002
 
-        // Map pin
+        val padX = 56f
+        val padTop = 36f
+        val padBottom = 44f
+        val usableW = (w - padX * 2).coerceAtLeast(40f)
+        val usableH = (h - padTop - padBottom).coerceAtLeast(40f)
+
+        val coords = points.map { p ->
+            val px = if (points.size == 1) cx else padX + (((p.lng - minLng) / lngSpan) * usableW).toFloat()
+            val py = if (points.size == 1) cy else padTop + (((maxLat - p.lat) / latSpan) * usableH).toFloat()
+            px to py
+        }
+
+        if (coords.size > 1) {
+            val trail = Path()
+            coords.forEachIndexed { idx, (px, py) ->
+                if (idx == 0) trail.moveTo(px, py) else trail.lineTo(px, py)
+            }
+            canvas.drawPath(trail, pathPaint)
+        }
+
+        // Older points
+        coords.drop(1).forEach { (px, py) ->
+            canvas.drawCircle(px, py, 10f, oldPinPaint)
+            canvas.drawCircle(px, py, 4f, centerDotPaint)
+        }
+
+        // Latest point (index 0)
+        val (lx, ly) = coords.first()
+        canvas.drawCircle(lx, ly, 34f, ringPaint)
+        canvas.drawCircle(lx, ly, 34f, ringStrokePaint)
         val pinPath = Path().apply {
-            moveTo(cx, cy + 8f)
-            lineTo(cx - 18f, cy - 22f)
-            lineTo(cx + 18f, cy - 22f)
+            moveTo(lx, ly + 6f)
+            lineTo(lx - 14f, ly - 18f)
+            lineTo(lx + 14f, ly - 18f)
             close()
         }
         canvas.drawPath(pinPath, pinPaint)
-        canvas.drawCircle(cx, cy - 26f, 20f, pinPaint)
-        canvas.drawCircle(cx, cy - 26f, 8f, centerDotPaint)
+        canvas.drawCircle(lx, ly - 22f, 16f, pinPaint)
+        canvas.drawCircle(lx, ly - 22f, 6f, centerDotPaint)
 
-        val loc = snapshot
-        val label = if (loc != null) {
-            String.format(Locale.US, "%.5f, %.5f (±%.0fm)", loc.lat, loc.lng, loc.accuracyM)
-        } else {
-            "—"
-        }
-        canvas.drawText(label, cx, h - 18f, textPaint)
+        val latest = points.first()
+        val label = String.format(
+            Locale.US,
+            "%.4f, %.4f (±%.0fm) • %d pts",
+            latest.lat, latest.lng, latest.accuracyM, points.size
+        )
+        canvas.drawText(label, cx, h - 14f, textPaint)
     }
 }

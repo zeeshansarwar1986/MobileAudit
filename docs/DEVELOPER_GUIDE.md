@@ -1,7 +1,7 @@
-# Mobile Audit v5.0 — Developer Guide & Upgrade Roadmap
+# Mobile Audit v6.0 + KeyGen — Developer Guide & Upgrade Roadmap
 
 **Agency:** Zeeshan Software Solution (`00923007487676`)  
-**Package:** `com.example.mobileaudit` | `versionCode = 5` | `versionName = "5.0"`  
+**Packages:** `com.example.mobileaudit` (`v6.0`, `versionCode = 6`) & `com.example.mobileaudit.keygen` (`keygen-app/`, `v1.0`)  
 **Build Target:** `minSdk = 24`, `compileSdk = 34`, `targetSdk = 34`
 
 ---
